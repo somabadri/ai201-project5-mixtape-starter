@@ -61,3 +61,13 @@ So sharing→playlist-add→notify is a real, working chain: route → service �
 **Root cause:** `weekday()` returns `6` for Sunday, so that clause evaluated `False` exactly on Sundays, routing legitimate one-day-gap updates into the `else` (reset) branch instead of incrementing.
 
 **Fix & side-effect check:** Removed the `and today.weekday() != 6` clause. All 5 tests in `test_streaks.py` now pass. Manually verified the other boundary — a real skipped day landing on a Sunday still resets to 1. Grepped for other callers of `update_listening_streak`/`listening_streak`; only `record_listening_event` uses it.
+
+### Issue #2 — Friends Listening Now shows people from yesterday
+
+**Reproduced:** No existing test for this service, so I wrote a manual repro: a friend listens 10 hours ago (last night), then `get_friends_listening_now` is called (this morning) — the friend showed up in the results.
+
+**Root cause navigation:** README pointed at `feed_service.py`. Read `get_friends_listening_now`: it builds `cutoff = datetime.now(timezone.utc) - RECENT_THRESHOLD` and filters `listened_at >= cutoff`, where `RECENT_THRESHOLD = timedelta(hours=24)`.
+
+**Root cause:** The cutoff is a rolling 24-hour window, not a calendar-day boundary — an event stays "current" until exactly 24 hours after it happened, regardless of whether the calendar day has turned over. That's why a listen from last night is still inside the window the next morning, and only drops off "at the same time the next day," matching nova's report.
+
+**Fix & side-effect check:** Replaced the rolling window with a UTC calendar-day cutoff (`datetime(now.year, now.month, now.day, tzinfo=timezone.utc)`), so only events from today (UTC) qualify — consistent with how `streak_service.py` already treats day boundaries elsewhere in the codebase. Verified both sides of the boundary: a listen from just before today's UTC midnight is excluded, while a listen from a few minutes ago is included. `get_activity_feed` (the non-recency-filtered feed) is untouched, and the full test suite still passes aside from the still-open playlist bug (#5).
