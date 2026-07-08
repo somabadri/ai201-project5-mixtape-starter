@@ -81,3 +81,13 @@ So sharing→playlist-add→notify is a real, working chain: route → service �
 **Root cause:** `rate_song` upserts the `Rating` row and commits, but never calls `create_notification`. It's not a wrong condition — the notification call for this event type was simply never written.
 
 **Fix & side-effect check:** Added a `create_notification(user_id=song.shared_by, notification_type="song_rated", ...)` call after the commit, guarded by `song.shared_by != user_id` — mirroring `add_to_playlist`'s exact pattern (notify on every call, skip self-notification). Verified: friend rating → 1 notification; friend re-rating (update path) → notifies again, consistent with `add_to_playlist` notifying on every add regardless of idempotency; self-rating → no notification. Full test suite still passes aside from the still-open playlist bug (#5); the playlist-add notification path is untouched.
+
+### Issue #5 — The last song in a playlist never shows up
+
+**Reproduced:** `tests/test_playlists.py::test_playlist_returns_all_songs` and `test_playlist_returns_songs_in_order` both failed before the fix — a 5-song playlist returned only 4 songs, always missing the last one in position order.
+
+**Root cause navigation:** README pointed at `playlist_service.py`. Read `get_playlist_songs`: it queries `Song` joined to `playlist_entries`, filtered by playlist and ordered ascending by `position` — correct so far. The return line was `[song.to_dict() for song in songs[:-1]]`, which stood out immediately against the function's own docstring ("returns all songs in the playlist... in playlist order").
+
+**Root cause:** The query correctly fetches every song in position order, but the return statement slices off the last element with `songs[:-1]`. Since `position` is assigned incrementally as songs are added, the last element in ascending order is always the most recently added song — matching darius's report that the newest addition is always the one missing, and that adding another song shifts which song gets cut.
+
+**Fix & side-effect check:** Changed `songs[:-1]` to `songs`. All 3 playlist tests pass, including the empty-playlist case (0 songs) which was already covered. Manually verified the boundary not covered by existing tests — a playlist with exactly 1 song, which previously would've returned `[]` under the old slice — now correctly returns that 1 song. Checked other callers of `get_playlist_songs`: only `routes/playlists.py`'s `GET /playlists/<id>/songs` route uses it (a stale unused import in `notification_service.py`'s `add_to_playlist` was left untouched as out of scope). Full suite: 13/13 passing.
