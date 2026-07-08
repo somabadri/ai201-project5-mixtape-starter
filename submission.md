@@ -71,3 +71,13 @@ So sharing→playlist-add→notify is a real, working chain: route → service �
 **Root cause:** The cutoff is a rolling 24-hour window, not a calendar-day boundary — an event stays "current" until exactly 24 hours after it happened, regardless of whether the calendar day has turned over. That's why a listen from last night is still inside the window the next morning, and only drops off "at the same time the next day," matching nova's report.
 
 **Fix & side-effect check:** Replaced the rolling window with a UTC calendar-day cutoff (`datetime(now.year, now.month, now.day, tzinfo=timezone.utc)`), so only events from today (UTC) qualify — consistent with how `streak_service.py` already treats day boundaries elsewhere in the codebase. Verified both sides of the boundary: a listen from just before today's UTC midnight is excluded, while a listen from a few minutes ago is included. `get_activity_feed` (the non-recency-filtered feed) is untouched, and the full test suite still passes aside from the still-open playlist bug (#5).
+
+### Issue #4 — No notification when a friend rates my song
+
+**Reproduced:** No existing test for this service. Manual repro: one user rates another user's song via `rate_song`, then `get_notifications` for the sharer returns `[]` — the rating saves but nothing is queued to notify.
+
+**Root cause navigation:** README pointed at `notification_service.py`. Compared `rate_song` against `add_to_playlist` in the same file, since the latter is the "working" example cited in the issue (playlist-add notifications work fine). `add_to_playlist` ends with a call to `create_notification(...)` when the actor isn't the song's sharer; `rate_song` has no equivalent call anywhere in its body.
+
+**Root cause:** `rate_song` upserts the `Rating` row and commits, but never calls `create_notification`. It's not a wrong condition — the notification call for this event type was simply never written.
+
+**Fix & side-effect check:** Added a `create_notification(user_id=song.shared_by, notification_type="song_rated", ...)` call after the commit, guarded by `song.shared_by != user_id` — mirroring `add_to_playlist`'s exact pattern (notify on every call, skip self-notification). Verified: friend rating → 1 notification; friend re-rating (update path) → notifies again, consistent with `add_to_playlist` notifying on every add regardless of idempotency; self-rating → no notification. Full test suite still passes aside from the still-open playlist bug (#5); the playlist-add notification path is untouched.
